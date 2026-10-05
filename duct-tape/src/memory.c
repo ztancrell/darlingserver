@@ -1148,6 +1148,9 @@ static kern_return_t dtape_map_convert_private(vm_map_t map, uintptr_t start, si
 	dtape_map_shared_descriptor_t* descriptor = NULL;
 	dtape_map_shared_entry_t* shared_entry = NULL;
 
+	// worth a line each: this replaces live memory of a running process (see the FIXME below)
+	dtape_log_info("converting private memory to shared in place: start=0x%llx size=0x%llx", (unsigned long long)start, (unsigned long long)map_size);
+
 	memfd = memfd_create("darling-remapped", MFD_CLOEXEC);
 	if (memfd < 0) {
 		kr = KERN_RESOURCE_SHORTAGE;
