@@ -28,6 +28,48 @@
 #include <regex>
 
 #include <sys/mman.h>
+#include <sys/ioctl.h>
+#include <fcntl.h>
+#include <linux/fs.h>
+
+// Asks the kernel about one mapping of a process (PROCMAP_QUERY, Linux 6.11) instead of reading and parsing
+// its whole `/proc/<pid>/maps`, which costs milliseconds for a process with thousands of mappings and is on the
+// path of every memory entry made from existing memory.
+// Returns 1 when `query` describes the mapping (the one covering `address`, or with `orNext` the first one at or
+// after it), 0 when there is none, and -1 when the kernel cannot be asked this way (the caller then parses the file).
+static int queryMapping(pid_t pid, uintptr_t address, bool orNext, struct procmap_query& query) {
+#ifdef PROCMAP_QUERY
+	static bool unsupported = false;
+	if (unsupported) {
+		return -1;
+	}
+
+	int fd = open(("/proc/" + std::to_string(pid) + "/maps").c_str(), O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		return -1;
+	}
+
+	memset(&query, 0, sizeof(query));
+	query.size = sizeof(query);
+	query.query_addr = address;
+	query.query_flags = orNext ? PROCMAP_QUERY_COVERING_OR_NEXT_VMA : 0;
+
+	int result = ioctl(fd, PROCMAP_QUERY, &query);
+	int error = errno;
+	close(fd);
+
+	if (result == 0) {
+		return 1;
+	}
+	if (error == ENOENT) {
+		return 0;
+	}
+	unsupported = (error == ENOTTY || error == EINVAL);
+	return -1;
+#else
+	return -1;
+#endif
+};
 
 static DarlingServer::Log processLog("process");
 
@@ -473,6 +515,32 @@ DarlingServer::Process::MemoryRegionInfo DarlingServer::Process::memoryRegionInf
 	}
 
 	MemoryRegionInfo info;
+
+#ifdef PROCMAP_QUERY
+	struct procmap_query query;
+	int found = queryMapping(_pid, address, false, query);
+	if (found == 1) {
+		info.startAddress = query.vma_start;
+		info.pageCount = (query.vma_end - query.vma_start) / sysconf(_SC_PAGESIZE);
+		info.mapOffset = query.vma_offset;
+		info.protection = 0;
+		if (query.vma_flags & PROCMAP_QUERY_VMA_READABLE) {
+			info.protection |= PROT_READ;
+		}
+		if (query.vma_flags & PROCMAP_QUERY_VMA_WRITABLE) {
+			info.protection |= PROT_WRITE;
+		}
+		if (query.vma_flags & PROCMAP_QUERY_VMA_EXECUTABLE) {
+			info.protection |= PROT_EXEC;
+		}
+		info.shared = (query.vma_flags & PROCMAP_QUERY_VMA_SHARED) != 0;
+		return info;
+	} else if (found == 0) {
+		processLog.warning() << *this << ": Address 0x" << std::hex << address << " is not mapped" << std::dec << processLog.endLog;
+		throw std::system_error(EFAULT, std::generic_category());
+	}
+#endif
+
 	std::ifstream file("/proc/" + std::to_string(_pid) + "/maps");
 	std::string line;
 
@@ -663,6 +731,23 @@ uintptr_t DarlingServer::Process::getNextRegion(uintptr_t address) const {
 	if (isDead()) {
 		throw std::system_error(ESRCH, std::generic_category(), "dead process; can't call getNextRegion");
 	}
+
+#ifdef PROCMAP_QUERY
+	{
+		// the first mapping that starts after `address`: ask for the one at or after it, and if that one covers
+		// `address`, for the one at or after its end
+		struct procmap_query query;
+		int found = queryMapping(_pid, address, true, query);
+		if (found == 1 && query.vma_start <= address) {
+			found = queryMapping(_pid, query.vma_end, true, query);
+		}
+		if (found == 1) {
+			return query.vma_start;
+		} else if (found == 0) {
+			return 0;
+		}
+	}
+#endif
 
 	std::ifstream file("/proc/" + std::to_string(_pid) + "/maps");
 	std::string line;
