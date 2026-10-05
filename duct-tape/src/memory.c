@@ -554,8 +554,71 @@ kern_return_t mach_vm_allocate_kernel(vm_map_t map, mach_vm_offset_t* addr, mach
 	}
 };
 
+// only "create a brand-new shared region" (MAP_MEM_NAMED_CREATE) is implemented: the entry owns a memfd,
+// which is what `mach_vm_map_external` later maps into whichever task presents the entry's port.
+//
+// ponytail: entries for memory that already exists (no MAP_MEM_NAMED_CREATE, or a parent entry) are refused
+// with an error that logs the request. The server never sees guests allocate private memory, so those need
+// the region converted to a memfd first, like `mach_vm_remap_external_shared` does.
 kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t* size, memory_object_offset_t offset, vm_prot_t permission, ipc_port_t* object_handle, ipc_port_t parent_entry) {
-	dtape_stub_unsafe();
+	kern_return_t kr = KERN_SUCCESS;
+	int memfd = -1;
+	dtape_map_shared_descriptor_t* descriptor = NULL;
+	vm_named_entry_t entry = NULL;
+	uint64_t map_size = mach_vm_round_page(*size);
+
+	if (target_map == VM_MAP_NULL) {
+		return KERN_INVALID_TASK;
+	}
+
+	if (!(permission & MAP_MEM_NAMED_CREATE) || IP_VALID(parent_entry)) {
+		dtape_log_error("mach_make_memory_entry: unimplemented request refused: size=0x%llx offset=0x%llx permission=0x%x parent=%s", (unsigned long long)*size, (unsigned long long)offset, permission, IP_VALID(parent_entry) ? "yes" : "no");
+		return KERN_FAILURE;
+	}
+
+	if (map_size == 0) {
+		return KERN_INVALID_ARGUMENT;
+	}
+
+	memfd = memfd_create("darling-memory-entry", MFD_CLOEXEC);
+	if (memfd < 0 || ftruncate(memfd, map_size) < 0) {
+		kr = KERN_RESOURCE_SHORTAGE;
+		goto out;
+	}
+
+	descriptor = dtape_map_shared_descriptor_create(memfd, map_size);
+	if (!descriptor) {
+		kr = KERN_RESOURCE_SHORTAGE;
+		goto out;
+	}
+	memfd = -1; // the descriptor now owns the memfd
+
+	// same setup as XNU's `mach_memory_entry_allocate`
+	entry = kalloc(sizeof(*entry));
+	if (!entry) {
+		kr = KERN_RESOURCE_SHORTAGE;
+		goto out;
+	}
+	bzero(entry, sizeof(*entry));
+	named_entry_lock_init(entry);
+	entry->internal = TRUE;
+	entry->size = map_size;
+	entry->protection = permission & VM_PROT_ALL;
+	entry->ref_count = 1;
+	entry->dtape_descriptor = descriptor;
+	descriptor = NULL; // the entry now owns our reference; `mach_destroy_memory_entry` releases it
+
+	*object_handle = ipc_kobject_alloc_port((ipc_kobject_t)entry, IKOT_NAMED_ENTRY, IPC_KOBJECT_ALLOC_MAKE_SEND | IPC_KOBJECT_ALLOC_NSREQUEST);
+	*size = map_size;
+
+out:
+	if (descriptor) {
+		dtape_map_shared_descriptor_release(descriptor);
+	}
+	if (memfd >= 0) {
+		close(memfd);
+	}
+	return kr;
 };
 
 kern_return_t mach_memory_entry_access_tracking(ipc_port_t entry_port, int* access_tracking, uint32_t* access_tracking_reads, uint32_t* access_tracking_writes) {
@@ -618,8 +681,91 @@ kern_return_t mach_vm_machine_attribute(vm_map_t map, mach_vm_address_t addr, ma
 	dtape_stub_unsafe();
 };
 
+// `mask`, `max_protection` and `inheritance` are ignored.
 kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* address, mach_vm_size_t initial_size, mach_vm_offset_t mask, int flags, ipc_port_t port, vm_object_offset_t offset, boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance) {
-	dtape_stub_safe();
+	vm_named_entry_t entry = NULL;
+	dtape_map_shared_descriptor_t* descriptor = NULL;
+	dtape_map_shared_entry_t* shared_entry = NULL;
+	uint64_t map_size = mach_vm_round_page(initial_size);
+	uintptr_t hint = (flags & VM_FLAGS_ANYWHERE) ? 0 : mach_vm_trunc_page(*address);
+	uintptr_t addr = 0;
+	dtape_memory_flags_t memflags = dtape_memory_flag_none;
+	int prot = 0;
+
+	if (target_map == VM_MAP_NULL || target_map == kernel_map) {
+		return KERN_INVALID_ARGUMENT;
+	}
+
+	if (map_size == 0) {
+		return KERN_INVALID_ARGUMENT;
+	}
+
+	if (!(flags & VM_FLAGS_ANYWHERE)) {
+		memflags |= dtape_memory_flag_fixed;
+	}
+	if (flags & VM_FLAGS_OVERWRITE) {
+		memflags |= dtape_memory_flag_overwrite;
+	}
+
+	if (cur_protection & VM_PROT_READ) {
+		prot |= PROT_READ;
+	}
+	if (cur_protection & VM_PROT_WRITE) {
+		prot |= PROT_WRITE;
+	}
+	if (cur_protection & VM_PROT_EXECUTE) {
+		prot |= PROT_EXEC;
+	}
+
+	if (!IP_VALID(port)) {
+		// no memory entry: this is a plain allocation
+		addr = dtape_hooks->task_allocate_pages(target_map->dtape_task->context, dtape_byte_count_to_page_count_round_up(map_size), prot, hint, memflags);
+		if (!addr) {
+			return KERN_NO_SPACE;
+		}
+		*address = addr;
+		return KERN_SUCCESS;
+	}
+
+	if (ip_kotype(port) != IKOT_NAMED_ENTRY) {
+		dtape_log_error("mach_vm_map: unimplemented request refused: port is not a memory entry (kotype=%d)", (int)ip_kotype(port));
+		return KERN_INVALID_OBJECT;
+	}
+
+	// the caller holds a send right on `port` for the duration of this call, which keeps the entry alive
+	entry = (vm_named_entry_t)ip_get_kobject(port);
+	descriptor = entry ? entry->dtape_descriptor : NULL;
+
+	if (!descriptor || copy) {
+		dtape_log_error("mach_vm_map: unimplemented request refused: size=0x%llx offset=0x%llx flags=0x%x copy=%d cur_protection=0x%x backed=%s", (unsigned long long)initial_size, (unsigned long long)offset, flags, copy, cur_protection, descriptor ? "yes" : "no");
+		return KERN_FAILURE;
+	}
+
+	if ((cur_protection & entry->protection) != cur_protection) {
+		return KERN_INVALID_RIGHT;
+	}
+
+	if ((offset & PAGE_MASK) != 0 || offset > descriptor->size || map_size > descriptor->size - offset) {
+		return KERN_INVALID_ARGUMENT;
+	}
+
+	shared_entry = dtape_map_shared_entry_create(0, map_size, offset >> PAGE_SHIFT, descriptor);
+	if (!shared_entry) {
+		return KERN_RESOURCE_SHORTAGE;
+	}
+
+	addr = dtape_hooks->task_map_file(target_map->dtape_task->context, descriptor->memfd, dtape_byte_count_to_page_count_round_up(map_size), prot, hint, offset >> PAGE_SHIFT, memflags);
+	if (!addr) {
+		dtape_map_shared_entry_destroy(shared_entry);
+		return KERN_NO_SPACE;
+	}
+
+	// ponytail: like remapped regions (see the TODO above `dtape_vm_map_destroy`), this is never removed when the
+	// guest unmaps it, so the memfd lives until the task dies. Fix both by having the guest report unmaps.
+	shared_entry->address = addr;
+	dtape_map_insert_shared_entry(target_map, shared_entry);
+
+	*address = addr;
 	return KERN_SUCCESS;
 };
 
@@ -1481,6 +1627,12 @@ mach_destroy_memory_entry(
 		} else {
 			assert(named_entry->backing.copy == VM_MAP_COPY_NULL);
 		}
+
+#ifdef __DARLING__
+		if (named_entry->dtape_descriptor) {
+			dtape_map_shared_descriptor_release(named_entry->dtape_descriptor);
+		}
+#endif // __DARLING__
 
 		named_entry_unlock(named_entry);
 		named_entry_lock_destroy(named_entry);
