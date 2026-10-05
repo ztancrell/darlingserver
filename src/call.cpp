@@ -611,6 +611,18 @@ void DarlingServer::Call::MkTimerCreate::processCall() {
 	_sendReply(0, dtape_mk_timer_create());
 };
 
+void DarlingServer::Call::FileportMakeport::processCall() {
+	// the port takes over our copy of the descriptor
+	uint32_t portName = dtape_fileport_makeport(_body.fd);
+	_body.fd = -1;
+	_sendReply(portName ? 0 : -EINVAL, portName);
+};
+
+void DarlingServer::Call::FileportMakefd::processCall() {
+	int fd = dtape_fileport_makefd(_body.port_name);
+	_sendReply(fd < 0 ? -EINVAL : 0, fd);
+};
+
 void DarlingServer::Call::PthreadKill::processCall() {
 	int code = 0;
 

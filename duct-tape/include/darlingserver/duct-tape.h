@@ -27,6 +27,8 @@ uint32_t dtape_thread_self_trap(void);
 uint32_t dtape_mach_reply_port(void);
 uint32_t dtape_thread_get_special_reply_port(void);
 uint32_t dtape_mk_timer_create(void);
+uint32_t dtape_fileport_makeport(int fd);
+int dtape_fileport_makefd(uint32_t port_name);
 
 DSERVER_DTAPE_DECLS;
 
