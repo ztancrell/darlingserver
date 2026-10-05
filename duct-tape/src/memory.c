@@ -185,7 +185,50 @@ static void dtape_map_shared_entry_destroy(dtape_map_shared_entry_t* shared_entr
 	free(shared_entry);
 };
 
+// records never overlap: whatever was recorded in the new entry's range has just been replaced in the guest by the
+// mapping this entry describes, so those records (or the parts of them inside the range) are dropped first.
+// the guest does not tell us when it unmaps something, which is why older records can still be there.
 static void dtape_map_insert_shared_entry_locked(dtape_map_t* map, dtape_map_shared_entry_t* shared_entry) {
+	uint64_t start = shared_entry->address;
+	uint64_t end = shared_entry->address + shared_entry->size;
+	dtape_map_shared_entry_t* old = NULL;
+	dtape_map_shared_entry_t* next = NULL;
+
+	for (old = RB_MIN(dtape_map_shared_entry_head, &map->shared_entries); old != NULL; old = next) {
+		uint64_t old_start = old->address;
+		uint64_t old_end = old->address + old->size;
+
+		next = RB_NEXT(dtape_map_shared_entry_head, &map->shared_entries, old);
+
+		if (old_end <= start || end <= old_start) {
+			continue;
+		}
+
+		// its key (the address) may change, so take it out of the tree first
+		RB_REMOVE(dtape_map_shared_entry_head, &map->shared_entries, old);
+
+		if (end < old_end) {
+			// the part after the new range survives
+			if (old_start < start) {
+				// and so does the part before it: that one needs a record of its own
+				dtape_map_shared_entry_t* before = dtape_map_shared_entry_create(old_start, start - old_start, old->page_offset, old->descriptor);
+				if (before) {
+					RB_INSERT(dtape_map_shared_entry_head, &map->shared_entries, before);
+				}
+			}
+			old->page_offset += dtape_byte_count_to_page_count_round_down(end - old_start);
+			old->address = end;
+			old->size = old_end - end;
+			RB_INSERT(dtape_map_shared_entry_head, &map->shared_entries, old);
+		} else if (old_start < start) {
+			// only the part before the new range survives
+			old->size = start - old_start;
+			RB_INSERT(dtape_map_shared_entry_head, &map->shared_entries, old);
+		} else {
+			dtape_map_shared_entry_destroy(old);
+		}
+	}
+
 	RB_INSERT(dtape_map_shared_entry_head, &map->shared_entries, shared_entry);
 };
 
