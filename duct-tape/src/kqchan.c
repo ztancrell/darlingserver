@@ -133,14 +133,22 @@ kevent_ctx_t kevent_get_context(thread_t xthread) {
 	return &thread->kevent_ctx;
 };
 
+// Calls the notification callback unless notifications were disabled. `disable_notifications` runs on another
+// thread with no lock and clears the callback first, then the context: so read the context first, and each
+// of them once (reading the callback again after checking it could find it already cleared).
+static void kqchan_notify(dtape_kqchan_mach_port_t* kqchan) {
+	void* context = __atomic_load_n(&kqchan->context, __ATOMIC_ACQUIRE);
+	__typeof__(kqchan->callback) callback = __atomic_load_n(&kqchan->callback, __ATOMIC_ACQUIRE);
+	if (callback) {
+		callback(context);
+	}
+};
+
 static void knote_post(struct knote* kn, long hint) {
 	dtape_kqchan_mach_port_t* kqchan = __container_of(kn, dtape_kqchan_mach_port_t, knote);
 
 	dtape_log_debug("%s: kn=%p, kqchan=%p, kqchan->callback=%p", __FUNCTION__, kn, kqchan, kqchan->callback);
 
-	if (!kqchan->callback) {
-		return;
-	}
 
 #if 0
 	if (!dtape_kqchan_mach_port_has_events(kqchan)) {
@@ -148,9 +156,7 @@ static void knote_post(struct knote* kn, long hint) {
 	}
 #endif
 
-	dtape_log_debug("%s: kn=%p, kqchan=%p; invoking callback...", __FUNCTION__, kn, kqchan);
-
-	kqchan->callback(kqchan->context);
+	kqchan_notify(kqchan);
 };
 
 void knote(struct klist* list, long hint) {
@@ -193,7 +199,7 @@ static void kqchan_waitq_waiter_entry(void* context, wait_result_t wait_result) 
 			break;
 		} else {
 			if (filt_machportpeek(&kqchan->knote) & FILTER_ACTIVE) {
-				kqchan->callback(kqchan->context);
+				kqchan_notify(kqchan);
 			}
 			// wait until it's read
 			if (!dtape_semaphore_down_simple(kqchan->waiter_read_semaphore)) {
