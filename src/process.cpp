@@ -631,11 +631,16 @@ std::shared_ptr<DarlingServer::Process> DarlingServer::Process::tracerProcess() 
 
 bool DarlingServer::Process::setTracerProcess(std::shared_ptr<Process> tracerProcess) {
 	std::unique_lock lock(_rwlock);
-	if (!_tracerProcess.expired()) {
+	if (!_tracerProcess.expired() || (_attachDenied && tracerProcess)) {
 		return false;
 	}
 	_tracerProcess = tracerProcess;
 	return true;
+};
+
+void DarlingServer::Process::denyAttach() {
+	std::unique_lock lock(_rwlock);
+	_attachDenied = true;
 };
 
 std::shared_ptr<DarlingServer::Thread> DarlingServer::Process::_pickS2CThread(void) const {

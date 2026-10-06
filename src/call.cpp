@@ -914,7 +914,15 @@ void DarlingServer::Call::SetTracer::processCall() {
 		}
 	}
 
-	if (targetProcess) {
+	if (targetProcess && _body.tracer == -1) {
+		// PT_DENY_ATTACH. ponytail: spelled as a tracer of -1 rather than a call of its own;
+		// give it one if anything else ever needs to pass through here.
+		if (_body.target == 0) {
+			targetProcess->denyAttach();
+		} else {
+			code = EPERM;
+		}
+	} else if (targetProcess) {
 		if (_body.tracer == 0) {
 			// leave tracer process as nullptr
 		} else {

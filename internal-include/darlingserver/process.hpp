@@ -101,6 +101,7 @@ namespace DarlingServer {
 		dtape_semaphore_t* _dtapeForkWaitSemaphore;
 		Architecture _architecture;
 		std::weak_ptr<Process> _tracerProcess;
+		bool _attachDenied = false;
 		std::string _executablePath;
 		bool _dead = false;
 		std::shared_ptr<Process> _selfReference = nullptr;
@@ -190,6 +191,8 @@ namespace DarlingServer {
 
 		std::shared_ptr<Process> tracerProcess() const;
 		bool setTracerProcess(std::shared_ptr<Process> tracerProcess);
+		// PT_DENY_ATTACH: no tracer may be set from now on.
+		void denyAttach();
 
 		std::string executablePath() const;
 		void setExecutablePath(std::string path);
