@@ -69,6 +69,7 @@ dtape_thread_t* dtape_thread_create(dtape_task_t* task, uint64_t nsid, void* con
 	thread->name = NULL;
 	thread->waiting_suspended = false;
 	LIST_INIT(&thread->user_states);
+	libsimple_lock_init(&thread->wait_suspend_lock);
 	dtape_mutex_init(&thread->suspension_mutex);
 	dtape_condvar_init(&thread->suspension_condvar);
 	memset(&thread->xnu_thread, 0, sizeof(thread->xnu_thread));
@@ -590,12 +591,19 @@ wait_result_t thread_block_parameter(thread_continue_t continuation, void* param
 	thread->xnu_thread.continuation = continuation;
 	thread->xnu_thread.parameter = parameter;
 
+	// Serialize the transition to suspended with thread_unblock. A wakeup
+	// between thread_unlock and thread_suspend would otherwise be discarded
+	// by Thread::resume because the microthread is still running.
+	libsimple_lock_lock(&thread->wait_suspend_lock);
 	bool waiting = thread->xnu_thread.state & TH_WAIT;
 
 	thread_unlock(&thread->xnu_thread);
 
 	if (waiting) {
-		dtape_hooks->thread_suspend(thread->context, continuation ? thread_continuation_callback : NULL, thread, NULL);
+		// The hook releases this native lock only after suspension is complete.
+		dtape_hooks->thread_suspend(thread->context, continuation ? thread_continuation_callback : NULL, thread, &thread->wait_suspend_lock);
+	} else {
+		libsimple_lock_unlock(&thread->wait_suspend_lock);
 	}
 
 	thread_lock(&thread->xnu_thread);
@@ -627,7 +635,9 @@ boolean_t thread_unblock(thread_t xthread, wait_result_t wresult) {
 		}
 		thread->xnu_thread.wait_timer_is_set = FALSE;
 	}
+	libsimple_lock_lock(&thread->wait_suspend_lock);
 	dtape_hooks->thread_resume(thread->context);
+	libsimple_lock_unlock(&thread->wait_suspend_lock);
 	return TRUE;
 };
 

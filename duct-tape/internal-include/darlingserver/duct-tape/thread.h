@@ -41,6 +41,8 @@ struct dtape_thread {
 	bool processing_signal;
 
 	bool waiting_suspended;
+	// Held across the wait-state check until the microthread is suspended.
+	libsimple_lock_t wait_suspend_lock;
 	dtape_mutex_t suspension_mutex;
 	dtape_condvar_t suspension_condvar;
 

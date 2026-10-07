@@ -26,7 +26,10 @@ code=<<~'C'
   struct timer { bool pending; };
   struct thread { int wait_result, wait_timer_active; bool wait_timer_is_set; struct timer wait_timer; };
   typedef struct thread *thread_t;
-  typedef struct { struct thread xnu_thread; void *context; } dtape_thread_t;
+  typedef pthread_mutex_t libsimple_lock_t;
+  static void libsimple_lock_lock(libsimple_lock_t *p) { assert(!pthread_mutex_lock(p)); }
+  static void libsimple_lock_unlock(libsimple_lock_t *p) { assert(!pthread_mutex_unlock(p)); }
+  typedef struct { struct thread xnu_thread; void *context; libsimple_lock_t wait_suspend_lock; } dtape_thread_t;
   static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
   static _Thread_local bool held;
   static int cancels,resumes,timeouts;
@@ -50,7 +53,13 @@ code+=<<~'C'
     thread_timer_expire(p,NULL);
     return NULL;
   }
-  static void reset(dtape_thread_t *t) { *t=(dtape_thread_t){0}; cancels=resumes=timeouts=0; }
+  static bool initialized;
+  static void reset(dtape_thread_t *t) {
+    if(initialized) assert(!pthread_mutex_destroy(&t->wait_suspend_lock));
+    *t=(dtape_thread_t){0};
+    assert(!pthread_mutex_init(&t->wait_suspend_lock,NULL));
+    initialized=true; cancels=resumes=timeouts=0;
+  }
   int main(void) {
     dtape_thread_t t;
     reset(&t);
@@ -90,6 +99,7 @@ code+=<<~'C'
       }
       assert(!pthread_barrier_destroy(&barrier));
     }
+    assert(!pthread_mutex_destroy(&t.wait_suspend_lock));
     puts("PASS: pending/racing wait timer cancellation and subsequent waits");
     return 0;
   }
