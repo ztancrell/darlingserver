@@ -41,6 +41,15 @@ DarlingServer::Log::Log(std::string category):
 			break;
 		}
 	}
+
+	// DSERVER_LOG_ALWAYS: comma-separated categories logged at every level, whatever DSERVER_LOG_LEVEL says.
+	// e.g. DSERVER_LOG_ALWAYS=kqchan:mach_port,s2c follows one subsystem without the volume of a full debug log.
+	if (const char* always = getenv("DSERVER_LOG_ALWAYS")) {
+		std::string list = std::string(",") + always + ",";
+		if (list.find("," + _category + ",") != std::string::npos) {
+			_alwaysLog = true;
+		}
+	}
 };
 
 DarlingServer::Log::Stream::Stream(Type type, const Log& log):
