@@ -10,3 +10,9 @@ inside `kevent64`, despite a three-second timeout. The guest takes the S2C signa
 and waits in `dserver_rpc_explicit_interrupt_enter`, while the kqchan worker
 keeps that guest's server microthread deferred. Shut down the disposable prefix
 to clean up a hung run; do not apply `timeout` to the Darling launcher.
+
+Optional arguments after the mode are iteration count and worker count:
+`ool 100 4` runs four concurrent receivers, each checking 100 payloads and
+cleaning up its mappings, port and kqueue. `inline 100` and `ool 100` exercise
+the single-thread control and regression repeatedly. Empty readiness batches
+and EINTR are retried against a fixed three-second deadline.

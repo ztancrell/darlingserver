@@ -648,6 +648,18 @@ std::shared_ptr<DarlingServer::Thread> DarlingServer::Process::_pickS2CThread(vo
 		return nullptr;
 	}
 
+	// A kernel kqchan worker has no guest process of its own, but is copying
+	// out on behalf of an impersonated guest. Use that guest for allocations
+	// instead of interrupting an unrelated thread (possibly another kqchan
+	// receiver whose execution is currently deferred by its own worker).
+	if (auto worker = Thread::currentThread()) {
+		if (auto guest = worker->impersonatingThread()) {
+			if (guest->process().get() == this) {
+				return guest;
+			}
+		}
+	}
+
 	// if we're the process for the current thread (i.e. we're the current process), use the current thread
 	if (currentProcess().get() == this) {
 		return Thread::currentThread();
