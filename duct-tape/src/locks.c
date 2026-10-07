@@ -115,16 +115,23 @@ bool dtape_mutex_try_lock(dtape_mutex_t* mutex) {
 
 	dtape_mutex_assert(mutex, false);
 
-	if (mutex->dtape_owner == 0 || mutex->dtape_owner == (uintptr_t)xthread) {
-		// lock successfully acquired
-		mutex->dtape_owner = (uintptr_t)xthread;
-		libsimple_lock_unlock(&mutex->dtape_queue_lock);
-		__atomic_thread_fence(__ATOMIC_ACQUIRE);
-		return TRUE;
+	// the owner may only be examined and changed with the queue lock held.
+	// if the queue lock is busy, someone else is locking, unlocking or (without an active thread) holding the mutex,
+	// and not acquiring it is a valid answer for a try-lock.
+	if (!libsimple_lock_try_lock(&mutex->dtape_queue_lock)) {
+		return FALSE;
 	}
 
-	// lock not acquired
-	return FALSE;
+	bool acquired = mutex->dtape_owner == 0 || mutex->dtape_owner == (uintptr_t)xthread;
+	if (acquired) {
+		mutex->dtape_owner = (uintptr_t)xthread;
+	}
+	libsimple_lock_unlock(&mutex->dtape_queue_lock);
+
+	if (acquired) {
+		__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	}
+	return acquired;
 };
 
 void dtape_mutex_unlock(dtape_mutex_t* mutex) {
