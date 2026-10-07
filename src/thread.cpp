@@ -1064,6 +1064,30 @@ void DarlingServer::Thread::setPendingCallOverride(bool pendingCallOverride) {
 static DarlingServer::Log s2cLog("s2c");
 
 std::optional<DarlingServer::Message> DarlingServer::Thread::_s2cPerform(Message&& call, dserver_s2c_msgnum_t expectedReplyNumber, size_t expectedReplySize) {
+	// A kqchan worker impersonates its guest while copying out a Mach message.
+	// Impersonation defers that guest's server microthread. If copyout needs an
+	// S2C allocation, keeping it deferred prevents InterruptEnter/S2CPerform
+	// from running, so both sides wait forever. Also, semaphore waits must use
+	// the worker's own XNU thread: suspend redirects an impersonated thread to
+	// the worker, but a later semaphore wakeup would resume the guest instead.
+	// S2C uses this explicit target, not the impersonated current thread. Drop
+	// impersonation for the exchange and restore it before returning to XNU.
+	struct ImpersonationRestorer {
+		std::shared_ptr<Thread> worker;
+		std::shared_ptr<Thread> guest;
+		~ImpersonationRestorer() {
+			if (guest) {
+				worker->impersonate(guest);
+			}
+		}
+	} impersonation { currentThread(), nullptr };
+	if (impersonation.worker) {
+		impersonation.guest = impersonation.worker->impersonatingThread();
+		if (impersonation.guest) {
+			impersonation.worker->impersonate(nullptr);
+		}
+	}
+
 	std::optional<Message> reply = std::nullopt;
 	bool usingInterrupt = false;
 
