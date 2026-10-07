@@ -1146,8 +1146,14 @@ int main(int argc, char** argv) {
 
 		// now set our increased rlimit
 		if (setrlimit(RLIMIT_NOFILE, &increased_limit) != 0) {
-			fprintf(stderr, "Warning: failed to increase FD rlimit: %s\n", strerror(errno));
-			//exit(1);
+			// An unprivileged server cannot raise its inherited hard limit to
+			// nr_open. Still use the capacity already allowed by that hard
+			// limit, instead of leaving the usually much lower soft limit
+			// in place (Mach ports and memory entries each consume FDs).
+			increased_limit.rlim_cur = increased_limit.rlim_max = default_limit.rlim_max;
+			if (setrlimit(RLIMIT_NOFILE, &increased_limit) != 0) {
+				fprintf(stderr, "Warning: failed to increase FD rlimit: %s\n", strerror(errno));
+			}
 		}
 
 #endif
