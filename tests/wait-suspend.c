@@ -10,7 +10,10 @@
 #include <setjmp.h>
 #define TRUE 1
 #define FALSE 0
-#define TH_WAIT 2
+#define TH_WAIT 1
+#define TH_RUN 4
+#define TH_UNINT 8
+#define TH_WAIT_REPORT 64
 #define THREAD_WAITING -1
 #define THREAD_AWAKENED 0
 typedef int boolean_t, wait_result_t;
@@ -60,13 +63,26 @@ wait_result_t thread_block_parameter(thread_continue_t,void*);
 boolean_t thread_unblock(thread_t,wait_result_t);
 static void *wake(void *p) {
  (void)p;waker=true;while(atomic_load(&phase)!=1)sched_yield();
- thread_lock(&target.xnu_thread);target.xnu_thread.state=0;
+ thread_lock(&target.xnu_thread);
  thread_unblock(&target.xnu_thread,THREAD_AWAKENED);thread_unlock(&target.xnu_thread);return NULL;
 }
 static jmp_buf done;
 static void continuation(void *p,wait_result_t r) { assert(p==&target && r==THREAD_AWAKENED);longjmp(done,1); }
 int main(void) {
  assert(!pthread_mutex_init(&target.wait_suspend_lock,NULL));
+ /* A wake can arrive after assert_wait but before thread_block_parameter.
+  * The real unblock function, not this harness, must clear the wait state.
+  * The host cannot resume a microthread that has not suspended yet. */
+ target.xnu_thread.state=TH_RUN|TH_WAIT|TH_UNINT|TH_WAIT_REPORT;
+ target.xnu_thread.wait_result=THREAD_WAITING;
+ thread_lock(&target.xnu_thread);
+ thread_unblock(&target.xnu_thread,THREAD_AWAKENED);
+ thread_unlock(&target.xnu_thread);
+ assert(!(target.xnu_thread.state & (TH_WAIT|TH_UNINT|TH_WAIT_REPORT)));
+ assert(target.xnu_thread.state & TH_RUN);
+ assert(thread_block_parameter(NULL,NULL)==THREAD_AWAKENED);
+ assert(suspends==0 && resumes==1 && lost==1);
+ resumes=lost=0;
  for(int i=0;i<1000;i++) {
   target.xnu_thread.state=TH_WAIT;target.xnu_thread.wait_result=THREAD_WAITING;
   atomic_store(&phase,0);inject=true;pthread_t t;assert(!pthread_create(&t,NULL,wake,NULL));
@@ -84,5 +100,5 @@ int main(void) {
  }
  assert(suspends==1001 && resumes==1001 && !lost);
  assert(!pthread_mutex_destroy(&target.wait_suspend_lock));
- puts("PASS: 1000 forced wake-before-suspend races and continuation/already-awakened waits");
+ puts("PASS: actual wake-before-block, 1000 forced wake-before-suspend races, and continuation/already-awakened waits");
 }

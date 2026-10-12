@@ -20,11 +20,14 @@ code=<<~'C'
   #include <stddef.h>
   #define TRUE 1
   #define FALSE 0
+  #define TH_WAIT 1
+  #define TH_UNINT 8
+  #define TH_WAIT_REPORT 64
   #define __unused __attribute__((unused))
   enum { THREAD_WAITING=-1, THREAD_AWAKENED=0, THREAD_TIMED_OUT=1 };
   typedef int boolean_t, wait_result_t, spl_t;
   struct timer { bool pending; };
-  struct thread { int wait_result, wait_timer_active; bool wait_timer_is_set; struct timer wait_timer; };
+  struct thread { unsigned state; int wait_result, wait_timer_active; bool wait_timer_is_set; struct timer wait_timer; };
   typedef struct thread *thread_t;
   typedef pthread_mutex_t libsimple_lock_t;
   static void libsimple_lock_lock(libsimple_lock_t *p) { assert(!pthread_mutex_lock(p)); }

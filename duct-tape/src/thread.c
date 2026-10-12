@@ -635,6 +635,11 @@ boolean_t thread_unblock(thread_t xthread, wait_result_t wresult) {
 		}
 		thread->xnu_thread.wait_timer_is_set = FALSE;
 	}
+	// Publish the wake even if the host microthread has not suspended yet.
+	// In that case resume() has nothing to schedule, and thread_block_parameter
+	// must observe that this wait already completed. Clearing these bits only
+	// in dtape_thread_entering loses a wake delivered before the block call.
+	thread->xnu_thread.state &= ~(TH_WAIT | TH_UNINT | TH_WAIT_REPORT);
 	libsimple_lock_lock(&thread->wait_suspend_lock);
 	dtape_hooks->thread_resume(thread->context);
 	libsimple_lock_unlock(&thread->wait_suspend_lock);
